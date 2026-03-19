@@ -38,6 +38,7 @@ private val CardBg = Color(0xFF161B22)
 private val AccentCyan = Color(0xFF00D4FF)
 private val AccentGreen = Color(0xFF39D353)
 private val AccentPurple = Color(0xFF8B5CF6)
+private val AccentOrange = Color(0xFFFF9500)
 private val TextPrimary = Color(0xFFE6EDF3)
 private val TextSecondary = Color(0xFF8B949E)
 private val RadarGreen = Color(0xFF00FF88)
@@ -220,6 +221,14 @@ private fun RangingScreen(data: RangingData, onStop: () -> Unit) {
     val animAzimuth = remember { Animatable(0f) }
     val animDist = remember { Animatable(0f) }
 
+    // Pulsing for estimated direction dot
+    val infiniteTransition = rememberInfiniteTransition(label = "est_pulse")
+    val estimatedPulse by infiniteTransition.animateFloat(
+        initialValue = 0.4f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
+        label = "est_dot_pulse"
+    )
+
     LaunchedEffect(data.azimuthDegrees) {
         animAzimuth.animateTo(data.azimuthDegrees, spring(stiffness = Spring.StiffnessLow))
     }
@@ -227,16 +236,29 @@ private fun RangingScreen(data: RangingData, onStop: () -> Unit) {
         animDist.animateTo(data.distanceMeters, spring(stiffness = Spring.StiffnessLow))
     }
 
+    // Choose dot color based on estimation type
+    val dotColor = if (data.isDirectionEstimated) AccentOrange else RadarGreen
+    val dotAlpha = if (data.isDirectionEstimated) {
+        estimatedPulse * data.directionConfidence.coerceAtLeast(0.3f)
+    } else 1f
+
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Spacer(Modifier.height(32.dp))
 
+        // Status indicator
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(10.dp).background(AccentGreen, CircleShape))
             Spacer(Modifier.width(8.dp))
             Text("Ranging ativo", fontSize = 14.sp, color = AccentGreen)
+            if (data.isDirectionEstimated) {
+                Spacer(Modifier.width(12.dp))
+                Box(Modifier.size(10.dp).background(AccentOrange, CircleShape))
+                Spacer(Modifier.width(4.dp))
+                Text("Direção estimada", fontSize = 12.sp, color = AccentOrange)
+            }
         }
 
         Spacer(Modifier.height(24.dp))
@@ -247,7 +269,15 @@ private fun RangingScreen(data: RangingData, onStop: () -> Unit) {
         )
         Text("metros", fontSize = 18.sp, color = TextSecondary)
 
-        Spacer(Modifier.height(24.dp))
+        if (data.isDirectionEstimated && data.directionConfidence < 0.3f) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "🔄 Gire o telefone lentamente para calibrar direção",
+                fontSize = 12.sp, color = AccentOrange, textAlign = TextAlign.Center
+            )
+        }
+
+        Spacer(Modifier.height(16.dp))
 
         // Radar
         Box(
@@ -259,25 +289,53 @@ private fun RangingScreen(data: RangingData, onStop: () -> Unit) {
                 val cy = size.height / 2
                 val maxR = min(cx, cy) * 0.9f
 
+                // Grid circles
                 for (i in 1..4) {
                     drawCircle(RadarGreen.copy(0.08f), maxR * i / 4, Offset(cx, cy), style = Stroke(1.5f))
                 }
+                // Cross lines
                 drawLine(RadarGreen.copy(0.15f), Offset(cx, cy - maxR), Offset(cx, cy + maxR), 1f)
                 drawLine(RadarGreen.copy(0.15f), Offset(cx - maxR, cy), Offset(cx + maxR, cy), 1f)
 
+                // Center dot (me)
                 drawCircle(AccentCyan, 6f, Offset(cx, cy))
 
-                val normDist = (animDist.value / 10f).coerceIn(0f, 1f)
-                val rad = Math.toRadians(animAzimuth.value.toDouble() - 90.0)
-                val tx = cx + (normDist * maxR * cos(rad)).toFloat()
-                val ty = cy + (normDist * maxR * sin(rad)).toFloat()
+                // Target dot
+                val hasDirection = !data.isDirectionEstimated || data.directionConfidence > 0.1f
+                if (hasDirection) {
+                    val normDist = (animDist.value / 10f).coerceIn(0.05f, 1f)
+                    val rad = Math.toRadians(animAzimuth.value.toDouble() - 90.0)
+                    val tx = cx + (normDist * maxR * cos(rad)).toFloat()
+                    val ty = cy + (normDist * maxR * sin(rad)).toFloat()
 
-                drawCircle(RadarGreen.copy(0.3f), 24f, Offset(tx, ty))
-                drawCircle(RadarGreen.copy(0.6f), 14f, Offset(tx, ty))
-                drawCircle(RadarGreen, 8f, Offset(tx, ty))
-                drawLine(RadarGreen.copy(0.4f), Offset(cx, cy), Offset(tx, ty), 2f, cap = StrokeCap.Round)
+                    if (data.isDirectionEstimated) {
+                        // Estimated direction: pulsing orange dot with confidence-based size
+                        val outerSize = 24f + (1f - data.directionConfidence) * 16f
+                        drawCircle(dotColor.copy(alpha = dotAlpha * 0.2f), outerSize, Offset(tx, ty))
+                        drawCircle(dotColor.copy(alpha = dotAlpha * 0.4f), 16f, Offset(tx, ty))
+                        drawCircle(dotColor.copy(alpha = dotAlpha * 0.8f), 8f, Offset(tx, ty))
+                        // Dashed-style line
+                        drawLine(dotColor.copy(alpha = dotAlpha * 0.3f), Offset(cx, cy), Offset(tx, ty), 2f, cap = StrokeCap.Round)
+                    } else {
+                        // Native AoA: solid green dot
+                        drawCircle(RadarGreen.copy(0.3f), 24f, Offset(tx, ty))
+                        drawCircle(RadarGreen.copy(0.6f), 14f, Offset(tx, ty))
+                        drawCircle(RadarGreen, 8f, Offset(tx, ty))
+                        drawLine(RadarGreen.copy(0.4f), Offset(cx, cy), Offset(tx, ty), 2f, cap = StrokeCap.Round)
+                    }
+                } else {
+                    // No direction data: show distance ring
+                    val normDist = (animDist.value / 10f).coerceIn(0.05f, 1f)
+                    drawCircle(
+                        AccentOrange.copy(alpha = estimatedPulse * 0.3f),
+                        normDist * maxR,
+                        Offset(cx, cy),
+                        style = Stroke(2f)
+                    )
+                }
             }
 
+            // Compass labels
             Text("N", color = RadarGreen.copy(0.5f), fontSize = 12.sp,
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp))
             Text("S", color = RadarGreen.copy(0.5f), fontSize = 12.sp,
@@ -288,11 +346,39 @@ private fun RangingScreen(data: RangingData, onStop: () -> Unit) {
                 modifier = Modifier.align(Alignment.CenterStart).padding(start = 4.dp))
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(12.dp))
 
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            InfoCard("Azimuth", String.format("%.1f°", data.azimuthDegrees), Modifier.weight(1f))
-            InfoCard("Elevação", String.format("%.1f°", data.elevationDegrees), Modifier.weight(1f))
+        // Info cards
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            InfoCard(
+                label = if (data.isDirectionEstimated) "Direção (est.)" else "Azimuth",
+                value = String.format("%.1f°", data.azimuthDegrees),
+                accent = if (data.isDirectionEstimated) AccentOrange else null,
+                modifier = Modifier.weight(1f)
+            )
+            InfoCard(
+                label = "Bússola",
+                value = String.format("%.0f°", data.myHeading),
+                modifier = Modifier.weight(1f)
+            )
+            if (data.isDirectionEstimated) {
+                InfoCard(
+                    label = "Confiança",
+                    value = String.format("%.0f%%", data.directionConfidence * 100),
+                    accent = when {
+                        data.directionConfidence > 0.6f -> AccentGreen
+                        data.directionConfidence > 0.3f -> AccentOrange
+                        else -> Color(0xFFFF4444)
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                InfoCard(
+                    label = "Elevação",
+                    value = String.format("%.1f°", data.elevationDegrees),
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
 
         Spacer(Modifier.weight(1f))
@@ -309,12 +395,16 @@ private fun RangingScreen(data: RangingData, onStop: () -> Unit) {
 }
 
 @Composable
-private fun InfoCard(label: String, value: String, modifier: Modifier = Modifier) {
+private fun InfoCard(
+    label: String, value: String,
+    modifier: Modifier = Modifier,
+    accent: Color? = null
+) {
     Card(modifier, colors = CardDefaults.cardColors(containerColor = CardBg), shape = RoundedCornerShape(12.dp)) {
-        Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(label, fontSize = 12.sp, color = TextSecondary)
+        Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(label, fontSize = 10.sp, color = TextSecondary, textAlign = TextAlign.Center)
             Spacer(Modifier.height(4.dp))
-            Text(value, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+            Text(value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = accent ?: TextPrimary)
         }
     }
 }
